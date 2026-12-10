@@ -1,0 +1,7 @@
+{
+  "version": "go1.27.5",
+  "tag": "go1.27.5-atomix.bc61c8345e9e",
+  "upstream": "f5502b774a978526436e7e00b1ddcdd37467d183",
+  "recipe": "bc61c8345e9e515a03c3fd275bafcda0d42ef6e40492d635a19aeac8691af039",
+  "bootstrap": "1.27.5"
+}
