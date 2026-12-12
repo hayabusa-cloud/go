@@ -5,6 +5,9 @@
 // This file contains rules used by the laterLower pass.
 // These are often the exact inverse of rules in ARM64.rules.
 
+// Reuse the increment register for the sum, including signed comparisons.
+(AtomicAddSum ...) => (ADD ...)
+
 (ADDconst [c] x) && !isARM64addcon(c)  => (ADD x (MOVDconst [c]))
 (SUBconst [c] x) && !isARM64addcon(c)  => (SUB x (MOVDconst [c]))
 (ANDconst [c] x) && !isARM64bitcon(uint64(c)) => (AND x (MOVDconst [c]))

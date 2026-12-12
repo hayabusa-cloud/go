@@ -10,6 +10,9 @@ func rewriteValueARM64latelower(v *Value) bool {
 		return rewriteValueARM64latelower_OpARM64ADDconst(v)
 	case OpARM64ANDconst:
 		return rewriteValueARM64latelower_OpARM64ANDconst(v)
+	case OpARM64AtomicAddSum:
+		v.Op = OpARM64ADD
+		return true
 	case OpARM64CMNWconst:
 		return rewriteValueARM64latelower_OpARM64CMNWconst(v)
 	case OpARM64CMNconst:

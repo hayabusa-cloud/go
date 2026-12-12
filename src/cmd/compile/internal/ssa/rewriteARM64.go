@@ -86,6 +86,8 @@ func rewriteValueARM64(v *Value) bool {
 		return rewriteValueARM64_OpARM64DIV(v)
 	case OpARM64DIVW:
 		return rewriteValueARM64_OpARM64DIVW(v)
+	case OpARM64DMB:
+		return rewriteValueARM64_OpARM64DMB(v)
 	case OpARM64EON:
 		return rewriteValueARM64_OpARM64EON(v)
 	case OpARM64EONshiftLL:
@@ -451,8 +453,7 @@ func rewriteValueARM64(v *Value) bool {
 		v.Op = OpARM64LoweredAtomicAdd64
 		return true
 	case OpAtomicAdd64Variant:
-		v.Op = OpARM64LoweredAtomicAdd64Variant
-		return true
+		return rewriteValueARM64_OpAtomicAdd64Variant(v)
 	case OpAtomicAnd32value:
 		v.Op = OpARM64LoweredAtomicAnd32
 		return true
@@ -470,6 +471,18 @@ func rewriteValueARM64(v *Value) bool {
 		return true
 	case OpAtomicAnd8valueVariant:
 		v.Op = OpARM64LoweredAtomicAnd8Variant
+		return true
+	case OpAtomicCompareAndExchange32:
+		v.Op = OpARM64LoweredAtomicCax32
+		return true
+	case OpAtomicCompareAndExchange32Variant:
+		v.Op = OpARM64LoweredAtomicCax32Variant
+		return true
+	case OpAtomicCompareAndExchange64:
+		v.Op = OpARM64LoweredAtomicCax64
+		return true
+	case OpAtomicCompareAndExchange64Variant:
+		v.Op = OpARM64LoweredAtomicCax64Variant
 		return true
 	case OpAtomicCompareAndSwap32:
 		v.Op = OpARM64LoweredAtomicCas32
@@ -504,15 +517,23 @@ func rewriteValueARM64(v *Value) bool {
 	case OpAtomicLoad32:
 		v.Op = OpARM64LDARW
 		return true
+	case OpAtomicLoad32Relaxed:
+		return rewriteValueARM64_OpAtomicLoad32Relaxed(v)
 	case OpAtomicLoad64:
 		v.Op = OpARM64LDAR
 		return true
+	case OpAtomicLoad64Relaxed:
+		return rewriteValueARM64_OpAtomicLoad64Relaxed(v)
 	case OpAtomicLoad8:
 		v.Op = OpARM64LDARB
 		return true
+	case OpAtomicLoad8Relaxed:
+		return rewriteValueARM64_OpAtomicLoad8Relaxed(v)
 	case OpAtomicLoadPtr:
 		v.Op = OpARM64LDAR
 		return true
+	case OpAtomicLoadPtrRelaxed:
+		return rewriteValueARM64_OpAtomicLoadPtrRelaxed(v)
 	case OpAtomicOr32value:
 		v.Op = OpARM64LoweredAtomicOr32
 		return true
@@ -534,14 +555,38 @@ func rewriteValueARM64(v *Value) bool {
 	case OpAtomicStore32:
 		v.Op = OpARM64STLRW
 		return true
+	case OpAtomicStore32Relaxed:
+		return rewriteValueARM64_OpAtomicStore32Relaxed(v)
 	case OpAtomicStore64:
 		v.Op = OpARM64STLR
 		return true
+	case OpAtomicStore64Relaxed:
+		return rewriteValueARM64_OpAtomicStore64Relaxed(v)
 	case OpAtomicStore8:
 		v.Op = OpARM64STLRB
 		return true
+	case OpAtomicStore8Relaxed:
+		return rewriteValueARM64_OpAtomicStore8Relaxed(v)
 	case OpAtomicStorePtrNoWB:
 		v.Op = OpARM64STLR
+		return true
+	case OpAtomicStorePtrRelaxedNoWB:
+		return rewriteValueARM64_OpAtomicStorePtrRelaxedNoWB(v)
+	case OpAtomicStoreRel32:
+		return rewriteValueARM64_OpAtomicStoreRel32(v)
+	case OpAtomicStoreRel64:
+		return rewriteValueARM64_OpAtomicStoreRel64(v)
+	case OpAtomicXor32value:
+		v.Op = OpARM64LoweredAtomicXor32
+		return true
+	case OpAtomicXor32valueVariant:
+		v.Op = OpARM64LoweredAtomicXor32Variant
+		return true
+	case OpAtomicXor64value:
+		v.Op = OpARM64LoweredAtomicXor64
+		return true
+	case OpAtomicXor64valueVariant:
+		v.Op = OpARM64LoweredAtomicXor64Variant
 		return true
 	case OpAvg64u:
 		return rewriteValueARM64_OpAvg64u(v)
@@ -1687,6 +1732,24 @@ func rewriteValueARM64_OpARM64ADDSflags(v *Value) bool {
 }
 func rewriteValueARM64_OpARM64ADDconst(v *Value) bool {
 	v_0 := v.Args[0]
+	// match: (ADDconst [c] (AtomicAddSum (MOVDconst [d]) old))
+	// result: (ADDconst [d+c] old)
+	for {
+		c := auxIntToInt64(v.AuxInt)
+		if v_0.Op != OpARM64AtomicAddSum {
+			break
+		}
+		old := v_0.Args[1]
+		v_0_0 := v_0.Args[0]
+		if v_0_0.Op != OpARM64MOVDconst {
+			break
+		}
+		d := auxIntToInt64(v_0_0.AuxInt)
+		v.reset(OpARM64ADDconst)
+		v.AuxInt = int64ToAuxInt(d + c)
+		v.AddArg(old)
+		return true
+	}
 	// match: (ADDconst [off1] (MOVDaddr [off2] {sym} ptr))
 	// cond: is32Bit(off1+int64(off2))
 	// result: (MOVDaddr [int32(off1)+off2] {sym} ptr)
@@ -4042,6 +4105,95 @@ func rewriteValueARM64_OpARM64DIVW(v *Value) bool {
 		}
 		v.reset(OpARM64MOVDconst)
 		v.AuxInt = int64ToAuxInt(int64(uint32(int32(c) / int32(d))))
+		return true
+	}
+	return false
+}
+func rewriteValueARM64_OpARM64DMB(v *Value) bool {
+	v_0 := v.Args[0]
+	// match: (DMB [a] (DMB [a] mem))
+	// result: (DMB [a] mem)
+	for {
+		a := auxIntToInt64(v.AuxInt)
+		if v_0.Op != OpARM64DMB || auxIntToInt64(v_0.AuxInt) != a {
+			break
+		}
+		mem := v_0.Args[0]
+		v.reset(OpARM64DMB)
+		v.AuxInt = int64ToAuxInt(a)
+		v.AddArg(mem)
+		return true
+	}
+	// match: (DMB [0xB] (DMB [0x9] mem))
+	// result: (DMB [0xB] mem)
+	for {
+		if auxIntToInt64(v.AuxInt) != 0xB || v_0.Op != OpARM64DMB || auxIntToInt64(v_0.AuxInt) != 0x9 {
+			break
+		}
+		mem := v_0.Args[0]
+		v.reset(OpARM64DMB)
+		v.AuxInt = int64ToAuxInt(0xB)
+		v.AddArg(mem)
+		return true
+	}
+	// match: (DMB [0xB] (DMB [0xA] mem))
+	// result: (DMB [0xB] mem)
+	for {
+		if auxIntToInt64(v.AuxInt) != 0xB || v_0.Op != OpARM64DMB || auxIntToInt64(v_0.AuxInt) != 0xA {
+			break
+		}
+		mem := v_0.Args[0]
+		v.reset(OpARM64DMB)
+		v.AuxInt = int64ToAuxInt(0xB)
+		v.AddArg(mem)
+		return true
+	}
+	// match: (DMB [0x9] (DMB [0xB] mem))
+	// result: (DMB [0xB] mem)
+	for {
+		if auxIntToInt64(v.AuxInt) != 0x9 || v_0.Op != OpARM64DMB || auxIntToInt64(v_0.AuxInt) != 0xB {
+			break
+		}
+		mem := v_0.Args[0]
+		v.reset(OpARM64DMB)
+		v.AuxInt = int64ToAuxInt(0xB)
+		v.AddArg(mem)
+		return true
+	}
+	// match: (DMB [0xA] (DMB [0xB] mem))
+	// result: (DMB [0xB] mem)
+	for {
+		if auxIntToInt64(v.AuxInt) != 0xA || v_0.Op != OpARM64DMB || auxIntToInt64(v_0.AuxInt) != 0xB {
+			break
+		}
+		mem := v_0.Args[0]
+		v.reset(OpARM64DMB)
+		v.AuxInt = int64ToAuxInt(0xB)
+		v.AddArg(mem)
+		return true
+	}
+	// match: (DMB [0x9] (DMB [0xA] mem))
+	// result: (DMB [0xB] mem)
+	for {
+		if auxIntToInt64(v.AuxInt) != 0x9 || v_0.Op != OpARM64DMB || auxIntToInt64(v_0.AuxInt) != 0xA {
+			break
+		}
+		mem := v_0.Args[0]
+		v.reset(OpARM64DMB)
+		v.AuxInt = int64ToAuxInt(0xB)
+		v.AddArg(mem)
+		return true
+	}
+	// match: (DMB [0xA] (DMB [0x9] mem))
+	// result: (DMB [0xB] mem)
+	for {
+		if auxIntToInt64(v.AuxInt) != 0xA || v_0.Op != OpARM64DMB || auxIntToInt64(v_0.AuxInt) != 0x9 {
+			break
+		}
+		mem := v_0.Args[0]
+		v.reset(OpARM64DMB)
+		v.AuxInt = int64ToAuxInt(0xB)
+		v.AddArg(mem)
 		return true
 	}
 	return false
@@ -15153,6 +15305,20 @@ func rewriteValueARM64_OpARM64SUB(v *Value) bool {
 	v_1 := v.Args[1]
 	v_0 := v.Args[0]
 	b := v.Block
+	// match: (SUB (AtomicAddSum val old) val)
+	// result: old
+	for {
+		if v_0.Op != OpARM64AtomicAddSum {
+			break
+		}
+		old := v_0.Args[1]
+		val := v_0.Args[0]
+		if val != v_1 {
+			break
+		}
+		v.copyOf(old)
+		return true
+	}
 	// match: (SUB x (MOVDconst [c]))
 	// result: (SUBconst [c] x)
 	for {
@@ -15528,6 +15694,24 @@ func rewriteValueARM64_OpARM64SUB(v *Value) bool {
 }
 func rewriteValueARM64_OpARM64SUBconst(v *Value) bool {
 	v_0 := v.Args[0]
+	// match: (SUBconst [c] (AtomicAddSum (MOVDconst [d]) old))
+	// result: (ADDconst [d-c] old)
+	for {
+		c := auxIntToInt64(v.AuxInt)
+		if v_0.Op != OpARM64AtomicAddSum {
+			break
+		}
+		old := v_0.Args[1]
+		v_0_0 := v_0.Args[0]
+		if v_0_0.Op != OpARM64MOVDconst {
+			break
+		}
+		d := auxIntToInt64(v_0_0.AuxInt)
+		v.reset(OpARM64ADDconst)
+		v.AuxInt = int64ToAuxInt(d - c)
+		v.AddArg(old)
+		return true
+	}
 	// match: (SUBconst [0] x)
 	// result: x
 	for {
@@ -16942,6 +17126,169 @@ func rewriteValueARM64_OpAddr(v *Value) bool {
 		v.reset(OpARM64MOVDaddr)
 		v.Aux = symToAux(sym)
 		v.AddArg(base)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicAdd64Variant(v *Value) bool {
+	v_2 := v.Args[2]
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	b := v.Block
+	typ := &b.Func.Config.Types
+	// match: (AtomicAdd64Variant ptr val mem)
+	// result: (AddTupleFirst64 val (LDADDALD ptr val mem))
+	for {
+		ptr := v_0
+		val := v_1
+		mem := v_2
+		v.reset(OpARM64AddTupleFirst64)
+		v0 := b.NewValue0(v.Pos, OpARM64LDADDALD, types.NewTuple(typ.UInt64, types.TypeMem))
+		v0.AddArg3(ptr, val, mem)
+		v.AddArg2(val, v0)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicLoad32Relaxed(v *Value) bool {
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicLoad32Relaxed ptr mem)
+	// result: (LoweredAtomicLoad32Relaxed ptr mem)
+	for {
+		ptr := v_0
+		mem := v_1
+		v.reset(OpARM64LoweredAtomicLoad32Relaxed)
+		v.AddArg2(ptr, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicLoad64Relaxed(v *Value) bool {
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicLoad64Relaxed ptr mem)
+	// result: (LoweredAtomicLoad64Relaxed ptr mem)
+	for {
+		ptr := v_0
+		mem := v_1
+		v.reset(OpARM64LoweredAtomicLoad64Relaxed)
+		v.AddArg2(ptr, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicLoad8Relaxed(v *Value) bool {
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicLoad8Relaxed ptr mem)
+	// result: (LoweredAtomicLoad8Relaxed ptr mem)
+	for {
+		ptr := v_0
+		mem := v_1
+		v.reset(OpARM64LoweredAtomicLoad8Relaxed)
+		v.AddArg2(ptr, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicLoadPtrRelaxed(v *Value) bool {
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicLoadPtrRelaxed ptr mem)
+	// result: (LoweredAtomicLoad64Relaxed ptr mem)
+	for {
+		ptr := v_0
+		mem := v_1
+		v.reset(OpARM64LoweredAtomicLoad64Relaxed)
+		v.AddArg2(ptr, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicStore32Relaxed(v *Value) bool {
+	v_2 := v.Args[2]
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicStore32Relaxed ptr val mem)
+	// result: (LoweredAtomicStore32Relaxed ptr val mem)
+	for {
+		ptr := v_0
+		val := v_1
+		mem := v_2
+		v.reset(OpARM64LoweredAtomicStore32Relaxed)
+		v.AddArg3(ptr, val, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicStore64Relaxed(v *Value) bool {
+	v_2 := v.Args[2]
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicStore64Relaxed ptr val mem)
+	// result: (LoweredAtomicStore64Relaxed ptr val mem)
+	for {
+		ptr := v_0
+		val := v_1
+		mem := v_2
+		v.reset(OpARM64LoweredAtomicStore64Relaxed)
+		v.AddArg3(ptr, val, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicStore8Relaxed(v *Value) bool {
+	v_2 := v.Args[2]
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicStore8Relaxed ptr val mem)
+	// result: (LoweredAtomicStore8Relaxed ptr val mem)
+	for {
+		ptr := v_0
+		val := v_1
+		mem := v_2
+		v.reset(OpARM64LoweredAtomicStore8Relaxed)
+		v.AddArg3(ptr, val, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicStorePtrRelaxedNoWB(v *Value) bool {
+	v_2 := v.Args[2]
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicStorePtrRelaxedNoWB ptr val mem)
+	// result: (LoweredAtomicStore64Relaxed ptr val mem)
+	for {
+		ptr := v_0
+		val := v_1
+		mem := v_2
+		v.reset(OpARM64LoweredAtomicStore64Relaxed)
+		v.AddArg3(ptr, val, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicStoreRel32(v *Value) bool {
+	v_2 := v.Args[2]
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicStoreRel32 ptr val mem)
+	// result: (STLRW <types.TypeMem> ptr val mem)
+	for {
+		ptr := v_0
+		val := v_1
+		mem := v_2
+		v.reset(OpARM64STLRW)
+		v.Type = types.TypeMem
+		v.AddArg3(ptr, val, mem)
+		return true
+	}
+}
+func rewriteValueARM64_OpAtomicStoreRel64(v *Value) bool {
+	v_2 := v.Args[2]
+	v_1 := v.Args[1]
+	v_0 := v.Args[0]
+	// match: (AtomicStoreRel64 ptr val mem)
+	// result: (STLR <types.TypeMem> ptr val mem)
+	for {
+		ptr := v_0
+		val := v_1
+		mem := v_2
+		v.reset(OpARM64STLR)
+		v.Type = types.TypeMem
+		v.AddArg3(ptr, val, mem)
 		return true
 	}
 }
@@ -21763,6 +22110,21 @@ func rewriteValueARM64_OpSelect0(v *Value) bool {
 		v.AddArg(v0)
 		return true
 	}
+	// match: (Select0 <t> (AddTupleFirst64 val tuple))
+	// result: (AtomicAddSum val (Select0 <t> tuple))
+	for {
+		t := v.Type
+		if v_0.Op != OpARM64AddTupleFirst64 {
+			break
+		}
+		tuple := v_0.Args[1]
+		val := v_0.Args[0]
+		v.reset(OpARM64AtomicAddSum)
+		v0 := b.NewValue0(v.Pos, OpSelect0, t)
+		v0.AddArg(tuple)
+		v.AddArg2(val, v0)
+		return true
+	}
 	// match: (Select0 (Mul64uover x y))
 	// result: (MUL x y)
 	for {
@@ -21838,6 +22200,17 @@ func rewriteValueARM64_OpSelect1(v *Value) bool {
 		v1.AddArg(v2)
 		v0.AddArg(v1)
 		v.AddArg(v0)
+		return true
+	}
+	// match: (Select1 (AddTupleFirst64 _ tuple))
+	// result: (Select1 tuple)
+	for {
+		if v_0.Op != OpARM64AddTupleFirst64 {
+			break
+		}
+		tuple := v_0.Args[1]
+		v.reset(OpSelect1)
+		v.AddArg(tuple)
 		return true
 	}
 	// match: (Select1 (Mul64uover x y))
