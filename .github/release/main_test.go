@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	goversion "go/version"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,10 +40,10 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func fixture(t *testing.T) string {
+func fixture(t *testing.T, baseline string) string {
 	t.Helper()
 	root := t.TempDir()
-	write(t, filepath.Join(root, ".github/release/recipe.json"), []byte(`{"base":"base","bootstrap":"1.27.x"}`))
+	writeJSON(t, filepath.Join(root, ".github/release/recipe.json"), map[string]string{"base": "base", "baseline": baseline})
 	write(t, filepath.Join(root, ".github/workflows/release.yml"), []byte("name: fixture\n"))
 	return root
 }
@@ -73,20 +74,25 @@ func cli(root, endpoint, action string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+type releasePlan struct {
+	Targets []struct{ Version, Bootstrap, Recipe, Tag string }
+	Latest  string
+}
+
 func TestDiscoveryRolloverAndFailures(t *testing.T) {
-	root := fixture(t)
-	bootstrap := runtime.Version()
-	stock := fmt.Sprintf(`{"version":%q,"stable":true}`, bootstrap)
+	root := fixture(t, "go1.27")
+	const stock = `{"version":"go1.27.5","stable":true}`
 	for _, tc := range []struct {
 		name, feed string
 		status     int
 		want       []string
 		fail       bool
 	}{
-		{"overlap", `[{"version":"go1.28rc1","stable":false},{"version":"go1.26.11","stable":true},` + stock + `]`, 404, []string{bootstrap, "go1.26.11"}, false},
-		{"rollover", `[{"version":"go1.29.0","stable":true},{"version":"go1.28.9","stable":true},{"version":"go1.28.10","stable":true},` + stock + `]`, 404, []string{"go1.29.0", "go1.28.10", bootstrap}, false},
-		{"older-retained-line", `[` + stock + `,{"version":"go1.28.10","stable":true},{"version":"go1.30.0","stable":true},{"version":"go1.29.8","stable":true},{"version":"go1.27.0","stable":true}]`, 404, []string{"go1.30.0", "go1.29.8", bootstrap}, false},
-		{"outdated-bootstrap", `[` + stock + `,{"version":"go1.27.99999","stable":true}]`, 404, nil, true},
+		{"floor", `[{"version":"go1.28rc1","stable":false},{"version":"go1.26.11","stable":true},` + stock + `]`, 404, []string{"go1.27.5"}, false},
+		{"overlap", `[` + stock + `,{"version":"go1.28.0","stable":true}]`, 404, []string{"go1.28.0", "go1.27.5"}, false},
+		{"rollover", `[{"version":"go1.29.0","stable":true},{"version":"go1.28.9","stable":true},{"version":"go1.28.10","stable":true},` + stock + `]`, 404, []string{"go1.29.0", "go1.28.10", "go1.27.5"}, false},
+		{"older-retained-line", `[` + stock + `,{"version":"go1.28.10","stable":true},{"version":"go1.30.0","stable":true},{"version":"go1.29.8","stable":true},{"version":"go1.27.0","stable":true}]`, 404, []string{"go1.30.0", "go1.29.8", "go1.27.5"}, false},
+		{"new-patch", `[` + stock + `,{"version":"go1.27.99999","stable":true}]`, 404, []string{"go1.27.99999"}, false},
 		{"missing-retained-line", `[{"version":"go1.29.0","stable":true},{"version":"go1.28.10","stable":true}]`, 404, nil, true},
 		{"api-error", `[` + stock + `]`, 503, nil, true},
 		{"empty-feed", `[]`, 404, nil, true},
@@ -112,33 +118,73 @@ func TestDiscoveryRolloverAndFailures(t *testing.T) {
 			if tc.fail {
 				return
 			}
-			var got struct {
-				Versions  []string
-				Latest    string
-				Bootstrap string
-			}
+			var got releasePlan
 			if err := json.Unmarshal(b, &got); err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got.Versions, tc.want) {
-				t.Fatalf("versions=%v, want %v", got.Versions, tc.want)
+			if len(got.Targets) != len(tc.want) {
+				t.Fatalf("targets=%v, want %v", got.Targets, tc.want)
 			}
 			if got.Latest != tc.want[0] {
 				t.Fatalf("latest=%s, want %s", got.Latest, tc.want[0])
 			}
-			if want := strings.TrimPrefix(runtime.Version(), "go"); got.Bootstrap != want {
-				t.Fatalf("bootstrap=%s, want resolved version %s", got.Bootstrap, want)
+			recipes := map[string]bool{}
+			for i, target := range got.Targets {
+				if target.Version != tc.want[i] || "go"+target.Bootstrap != target.Version {
+					t.Fatalf("target=%+v, want matching source and bootstrap for %s", target, tc.want[i])
+				}
+				if len(target.Recipe) != 64 || target.Tag != target.Version+"-atomix."+target.Recipe[:12] || recipes[target.Recipe] {
+					t.Fatalf("invalid or shared recipe: %+v", target)
+				}
+				recipes[target.Recipe] = true
 			}
 		})
 	}
 }
 
-func TestBootstrapMismatch(t *testing.T) {
-	root := fixture(t)
-	write(t, filepath.Join(root, ".github/release/recipe.json"), []byte(`{"base":"base","bootstrap":"1.99.x"}`))
-	output, err := cli(root, "http://127.0.0.1:0", "plan")
-	if err == nil || !strings.Contains(string(output), "does not satisfy 1.99.x") {
-		t.Fatalf("wrong bootstrap must fail before discovery: %v: %s", err, output)
+func TestPublishedLatest(t *testing.T) {
+	root := fixture(t, "go1.27")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/feed":
+			io.WriteString(w, `[{"version":"go1.27.5","stable":true},{"version":"go1.28.0","stable":true}]`)
+		case strings.HasPrefix(r.URL.Path, "/repos/test/go/releases/tags/go1.28.0-atomix."):
+			tag := filepath.Base(r.URL.Path)
+			var assets []map[string]any
+			for _, name := range []string{tag + ".src.tar.gz", tag + ".json", "SHA256SUMS", tag + ".linux-amd64.tar.gz", tag + ".linux-arm64.tar.gz", tag + ".darwin-arm64.tar.gz"} {
+				assets = append(assets, map[string]any{"name": name, "size": 1})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"assets": assets})
+		case r.URL.Path == "/graphql":
+			io.WriteString(w, `{"data":{"repository":{"release":null}}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer s.Close()
+	b, err := cli(root, s.URL, "plan", "-feed", s.URL+"/feed")
+	if err != nil {
+		t.Fatalf("plan: %v: %s", err, b)
+	}
+	var plan releasePlan
+	if err := json.Unmarshal(b, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Latest != "go1.28.0" || len(plan.Targets) != 1 || plan.Targets[0].Version != "go1.27.5" {
+		t.Fatalf("only the older release should be pending: %+v", plan)
+	}
+}
+
+func TestPrepareRejectsUnsupportedVersion(t *testing.T) {
+	root := fixture(t, "go1.27")
+	for _, tc := range []struct{ version, want string }{
+		{"go1.26.11", "go1.27 or newer"},
+		{"go1.27.99999", "requires bootstrap go1.27.99999"},
+	} {
+		output, err := cli(root, "", "prepare", "-offline", "-version", tc.version, "-out", t.TempDir())
+		if err == nil || !strings.Contains(string(output), tc.want) {
+			t.Fatalf("invalid target must fail before preparation: %v: %s", err, output)
+		}
 	}
 }
 
@@ -153,7 +199,7 @@ func TestDraftLookupFailures(t *testing.T) {
 		{"draft-details", http.StatusOK, `{"data":{"repository":{"release":{"databaseId":7}}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := fixture(t)
+			root := fixture(t, goversion.Lang(runtime.Version()))
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.URL.Path == "/feed":
@@ -180,9 +226,9 @@ func TestDraftLookupFailures(t *testing.T) {
 
 func TestPublicationLifecycle(t *testing.T) {
 	upstream := runtime.Version()
-	for _, mode := range []string{"success", "latest", "resume-upload", "wrong-tree", "wrong-artifact"} {
+	for _, mode := range []string{"success", "latest", "resume-upload", "wrong-tree", "wrong-artifact", "wrong-bootstrap"} {
 		t.Run(mode, func(t *testing.T) {
-			root := fixture(t)
+			root := fixture(t, goversion.Lang(upstream))
 			var mu sync.Mutex
 			var draft map[string]any
 			var assets []map[string]any
@@ -327,28 +373,42 @@ func TestPublicationLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatalf("plan: %v: %s", err, b)
 			}
-			var plan struct{ Recipe, Bootstrap string }
+			var plan releasePlan
 			if err := json.Unmarshal(b, &plan); err != nil {
 				t.Fatal(err)
 			}
-			tag = upstream + "-atomix." + plan.Recipe[:12]
+			if len(plan.Targets) != 1 {
+				t.Fatalf("expected a single target, got %+v", plan)
+			}
+			target := plan.Targets[0]
+			tag = target.Tag
 			dir := t.TempDir()
 			source := []byte("source archive fixture")
 			write(t, filepath.Join(dir, tag+".src.tar.gz"), source)
 			writeJSON(t, filepath.Join(dir, tag+".json"), map[string]string{"tree": "tested-tree"})
-			writeJSON(t, filepath.Join(dir, "candidate.json"), map[string]any{
-				"version": upstream, "tag": tag, "upstream": "upstream", "recipe": plan.Recipe, "bootstrap": plan.Bootstrap, "tree": "tested-tree", "source_sha256": fmt.Sprintf("%x", sha256.Sum256(source)), "additions": []any{},
-			})
+			candidate := map[string]any{
+				"version": upstream, "tag": tag, "upstream": "upstream", "recipe": target.Recipe, "bootstrap": target.Bootstrap, "tree": "tested-tree", "source_sha256": fmt.Sprintf("%x", sha256.Sum256(source)), "additions": []any{},
+			}
+			writeJSON(t, filepath.Join(dir, "candidate.json"), candidate)
 			for _, p := range []string{"linux-amd64", "linux-arm64", "darwin-arm64"} {
 				binary := []byte("binary fixture " + p)
 				write(t, filepath.Join(dir, tag+"."+p+".tar.gz"), binary)
-				writeJSON(t, filepath.Join(dir, p+".json"), map[string]string{"tag": tag, "tree": "tested-tree", "sha256": fmt.Sprintf("%x", sha256.Sum256(binary))})
+				if b, err := cli(root, server.URL, "record", "-platform", p, "-out", dir); err != nil {
+					t.Fatalf("record: %v: %s", err, b)
+				}
+			}
+			if mode == "wrong-bootstrap" {
+				candidate["bootstrap"] = "1.26.11"
+				writeJSON(t, filepath.Join(dir, "candidate.json"), candidate)
+				if _, err := cli(root, server.URL, "record", "-platform", "linux-amd64", "-out", dir); err == nil {
+					t.Fatal("record accepted mismatched bootstrap")
+				}
 			}
 			if mode == "wrong-artifact" {
 				write(t, filepath.Join(dir, tag+".linux-arm64.tar.gz"), []byte("different build"))
 			}
 			b, err = cli(root, server.URL, "publish", "-latest="+fmt.Sprint(mode == "latest"), "-out", dir)
-			if mode == "wrong-tree" || mode == "wrong-artifact" {
+			if mode == "wrong-tree" || mode == "wrong-artifact" || mode == "wrong-bootstrap" {
 				if err == nil {
 					t.Fatalf("accepted %s", mode)
 				}
@@ -357,7 +417,7 @@ func TestPublicationLifecycle(t *testing.T) {
 				if draft != nil || publications != 0 {
 					t.Fatal("invalid candidate reached release creation")
 				}
-				if mode == "wrong-artifact" && mutations != 0 {
+				if mode != "wrong-tree" && mutations != 0 {
 					t.Fatal("invalid artifact caused a remote mutation")
 				}
 				return
@@ -397,11 +457,11 @@ func TestPublicationLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatalf("plan after publication: %v: %s", err, b)
 			}
-			var remaining struct{ Versions []string }
+			var remaining releasePlan
 			if err := json.Unmarshal(b, &remaining); err != nil {
 				t.Fatal(err)
 			}
-			if len(remaining.Versions) != 0 {
+			if remaining.Targets == nil || len(remaining.Targets) != 0 {
 				t.Fatal("completed release was rediscovered")
 			}
 		})

@@ -32,16 +32,24 @@ var stableVersion = regexp.MustCompile(`^go[0-9]+\.[0-9]+\.[0-9]+$`)
 var platforms = []string{"linux-amd64", "linux-arm64", "darwin-arm64"}
 
 type recipe struct {
-	Base      string `json:"base"`
+	Base     string `json:"base"`
+	Baseline string `json:"baseline"`
+}
+
+func (cfg recipe) supports(version string) bool {
+	return stableVersion.MatchString(version) && goversion.Compare(version, cfg.Baseline) >= 0
+}
+
+type target struct {
+	Version   string `json:"version"`
+	Tag       string `json:"tag"`
+	Recipe    string `json:"recipe"`
 	Bootstrap string `json:"bootstrap"`
 }
 
 type manifest struct {
-	Version   string `json:"version"`
-	Tag       string `json:"tag"`
-	Upstream  string `json:"upstream"`
-	Recipe    string `json:"recipe"`
-	Bootstrap string `json:"bootstrap"`
+	target
+	Upstream string `json:"upstream"`
 }
 
 type addition struct {
@@ -116,15 +124,11 @@ func run() error {
 	if err := readJSON(filepath.Join(abs, ".github/release/recipe.json"), &cfg); err != nil {
 		return err
 	}
-	bootstrap := strings.TrimPrefix(runtime.Version(), "go")
-	series := strings.TrimPrefix(goversion.Lang(runtime.Version()), "go") + ".x"
-	if !stableVersion.MatchString(runtime.Version()) || (cfg.Bootstrap != bootstrap && cfg.Bootstrap != series) {
-		return fmt.Errorf("bootstrap Go %s does not satisfy %s", bootstrap, cfg.Bootstrap)
+	if cfg.Baseline == "" || goversion.Lang(cfg.Baseline) != cfg.Baseline {
+		return fmt.Errorf("invalid Go baseline %q", cfg.Baseline)
 	}
-	cfg.Bootstrap = bootstrap
-	digest, err := recipeDigest(abs, bootstrap)
-	if err != nil {
-		return err
+	if !cfg.supports(runtime.Version()) {
+		return fmt.Errorf("release driver requires stable %s or newer, running %s", cfg.Baseline, runtime.Version())
 	}
 	a := &api{
 		base:   *base,
@@ -133,26 +137,38 @@ func run() error {
 		token:  os.Getenv("GH_TOKEN"),
 		client: &http.Client{Timeout: 10 * time.Minute},
 	}
+	if os.Args[1] == "plan" {
+		return plan(a, *feed, abs, cfg)
+	}
+	t, err := resolveTarget(abs, runtime.Version())
+	if err != nil {
+		return err
+	}
 	switch os.Args[1] {
-	case "plan":
-		return plan(a, *feed, cfg, digest)
 	case "prepare":
-		if !stableVersion.MatchString(*version) || *out == "" {
-			return errors.New("prepare requires -version goX.Y.Z and -out")
+		if !cfg.supports(*version) || *out == "" {
+			return fmt.Errorf("prepare requires -version goX.Y.Z (%s or newer) and -out", cfg.Baseline)
 		}
-		return prepare(abs, *out, *version, cfg, digest, *offline)
-	case "publish":
+		if *version != t.Version {
+			return fmt.Errorf("prepare requires bootstrap %s, running %s", *version, t.Version)
+		}
+		return prepare(abs, *out, cfg.Base, t, *offline)
+	case "record", "publish":
 		if *out == "" {
-			return errors.New("publish requires -out with the candidate and build artifacts")
-		}
-		return publish(a, *out, digest, *latest)
-	case "record":
-		if !slices.Contains(platforms, *platform) {
-			return errors.New("record requires a supported -platform")
+			return fmt.Errorf("%s requires -out with the candidate and build artifacts", os.Args[1])
 		}
 		var c candidate
 		if err := readJSON(filepath.Join(*out, "candidate.json"), &c); err != nil {
 			return err
+		}
+		if c.target != t {
+			return fmt.Errorf("candidate does not match %s and bootstrap %s", t.Tag, t.Bootstrap)
+		}
+		if os.Args[1] == "publish" {
+			return publish(a, *out, c, *latest)
+		}
+		if !slices.Contains(platforms, *platform) {
+			return errors.New("record requires a supported -platform")
 		}
 		h, err := fileDigest(filepath.Join(*out, c.Tag+"."+*platform+".tar.gz"))
 		if err != nil {
@@ -162,6 +178,21 @@ func run() error {
 	default:
 		return fmt.Errorf("unknown command %q", os.Args[1])
 	}
+}
+
+// Each upstream release is built with its own stock Go patch.
+func resolveTarget(root, version string) (target, error) {
+	bootstrap := strings.TrimPrefix(version, "go")
+	digest, err := recipeDigest(root, bootstrap)
+	if err != nil {
+		return target{}, err
+	}
+	return target{
+		Version:   version,
+		Tag:       version + "-atomix." + digest[:12],
+		Recipe:    digest,
+		Bootstrap: bootstrap,
+	}, nil
 }
 
 // The identity covers the resolved bootstrap, patch, recipe, driver, checks, and workflow.
@@ -210,7 +241,7 @@ func recipeDigest(root, bootstrap string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func plan(a *api, feed string, cfg recipe, digest string) error {
+func plan(a *api, feed, root string, cfg recipe) error {
 	resp, err := a.client.Get(feed)
 	if err != nil {
 		return err
@@ -228,47 +259,45 @@ func plan(a *api, feed string, cfg recipe, digest string) error {
 	}
 	var versions []string
 	for _, r := range releases {
-		if r.Stable && stableVersion.MatchString(r.Version) {
+		if r.Stable && cfg.supports(r.Version) {
 			versions = append(versions, r.Version)
 		}
 	}
 	slices.SortFunc(versions, func(a, b string) int {
 		return goversion.Compare(b, a)
 	})
-	const retainedSeries = "go1.27"
+	// The baseline stays in the plan after it leaves the newest two lines.
 	seen := map[string]bool{}
 	var targets []string
 	for _, v := range versions {
-		series := v[:strings.LastIndexByte(v, '.')]
-		if seen[series] || (len(seen) >= 2 && series != retainedSeries) {
+		series := goversion.Lang(v)
+		if seen[series] || (len(seen) >= 2 && series != cfg.Baseline) {
 			continue
-		}
-		if series == retainedSeries && v != "go"+cfg.Bootstrap {
-			return fmt.Errorf("release planning requires bootstrap %s, running go%s", v, cfg.Bootstrap)
 		}
 		seen[series] = true
 		targets = append(targets, v)
 	}
-	if !seen[retainedSeries] {
-		return errors.New("Go release archive contains no stable Go 1.27 patch")
+	if !seen[cfg.Baseline] {
+		return fmt.Errorf("Go release archive contains no stable %s patch", cfg.Baseline)
 	}
-	pending := []string{}
+	pending := []target{}
 	for _, v := range targets {
-		tag := v + "-atomix." + digest[:12]
-		r, err := a.getRelease(tag)
+		t, err := resolveTarget(root, v)
 		if err != nil {
 			return err
 		}
-		if r == nil || !complete(r, tag) {
-			pending = append(pending, v)
+		r, err := a.getRelease(t.Tag)
+		if err != nil {
+			return err
+		}
+		if r == nil || !complete(r, t.Tag) {
+			pending = append(pending, t)
 		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
-		Versions  []string `json:"versions"`
-		Bootstrap string   `json:"bootstrap"`
-		Recipe    string   `json:"recipe"`
-		Latest    string   `json:"latest"`
-	}{pending, cfg.Bootstrap, digest, targets[0]})
+		Targets []target `json:"targets"`
+		Latest  string   `json:"latest"`
+	}{pending, targets[0]})
 }
 
 func requiredAssets(tag string) []string {
@@ -291,7 +320,7 @@ func complete(r *release, tag string) bool {
 	return true
 }
 
-func prepare(root, output, version string, cfg recipe, digest string, offline bool) error {
+func prepare(root, output, base string, t target, offline bool) error {
 	out, err := filepath.Abs(output)
 	if err != nil {
 		return err
@@ -299,9 +328,9 @@ func prepare(root, output, version string, cfg recipe, digest string, offline bo
 	if err := os.MkdirAll(out, 0755); err != nil {
 		return err
 	}
-	upstream := version
+	upstream := t.Version
 	if !offline {
-		if _, err := command(root, "git", "fetch", "--no-tags", "https://github.com/golang/go.git", "refs/tags/"+version); err != nil {
+		if _, err := command(root, "git", "fetch", "--no-tags", "https://github.com/golang/go.git", "refs/tags/"+t.Version); err != nil {
 			return err
 		}
 		upstream = "FETCH_HEAD"
@@ -310,8 +339,8 @@ func prepare(root, output, version string, cfg recipe, digest string, offline bo
 	if err != nil {
 		return err
 	}
-	if _, err := command(root, "git", "cat-file", "-e", cfg.Base+"^{commit}"); err != nil {
-		return fmt.Errorf("missing patch base %s: %w", cfg.Base, err)
+	if _, err := command(root, "git", "cat-file", "-e", base+"^{commit}"); err != nil {
+		return fmt.Errorf("missing patch base %s: %w", base, err)
 	}
 	source := filepath.Join(out, "worktree")
 	if _, err := command(root, "git", "worktree", "add", "--detach", source, sha); err != nil {
@@ -324,13 +353,7 @@ func prepare(root, output, version string, cfg recipe, digest string, offline bo
 	if _, err := command(filepath.Join(source, "src/cmd/compile/internal/ssa/_gen"), "go", "run", "."); err != nil {
 		return err
 	}
-	m := manifest{
-		Version:   version,
-		Tag:       version + "-atomix." + digest[:12],
-		Upstream:  sha,
-		Recipe:    digest,
-		Bootstrap: cfg.Bootstrap,
-	}
+	m := manifest{target: t, Upstream: sha}
 	// Go release tool IDs use VERSION, so each recipe needs its own cache identity.
 	versionFile := filepath.Join(source, "VERSION")
 	versionData, err := os.ReadFile(versionFile)

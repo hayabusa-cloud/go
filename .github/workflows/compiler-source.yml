@@ -24,15 +24,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Read bootstrap version
+      - name: Read development Go version
         id: bootstrap
         run: |
-          version=$(jq -er .bootstrap .github/release/recipe.json)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          version=$(cat .github/upstream-version)
+          echo "version=${version#go}" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.bootstrap.outputs.version }}
-          check-latest: true
           cache: false
       - name: Compare compiler sources with the release recipe
         run: |
