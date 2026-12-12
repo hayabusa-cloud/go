@@ -10,6 +10,9 @@ package arch
 func AddUint64AcqRel(p *uint64, v uint64) uint64
 
 //go:noescape
+func AddInt64AcqRel(p *int64, v int64) int64
+
+//go:noescape
 func OrUint64AcqRel(p *uint64, v uint64) uint64
 
 //go:noescape

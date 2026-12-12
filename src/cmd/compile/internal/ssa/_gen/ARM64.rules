@@ -496,7 +496,16 @@
 (AtomicCompareAndSwap(32|64) ...) => (LoweredAtomicCas(32|64)      ...)
 (AtomicCompareAndExchange(32|64) ...) => (LoweredAtomicCax(32|64)      ...)
 
-(AtomicAdd(32|64)Variant            ...) => (LoweredAtomicAdd(32|64)Variant      ...)
+// LDADDALD returns the old word. Project the memory and value here,
+// but keep the sum separate until ticket users have been folded.
+(AtomicAdd64Variant ptr val mem) => (AddTupleFirst64 val (LDADDALD ptr val mem))
+(Select0 <t> (AddTupleFirst64 val tuple)) => (AtomicAddSum val (Select0 <t> tuple))
+(Select1     (AddTupleFirst64   _ tuple)) => (Select1 tuple)
+(SUB (AtomicAddSum val old) val) => old
+(SUBconst [c] (AtomicAddSum (MOVDconst [d]) old)) => (ADDconst [d-c] old)
+(ADDconst [c] (AtomicAddSum (MOVDconst [d]) old)) => (ADDconst [d+c] old)
+
+(AtomicAdd32Variant                  ...) => (LoweredAtomicAdd32Variant             ...)
 (AtomicExchange(8|32|64)Variant       ...) => (LoweredAtomicExchange(8|32|64)Variant ...)
 (AtomicCompareAndSwap(32|64)Variant ...) => (LoweredAtomicCas(32|64)Variant      ...)
 (AtomicCompareAndExchange(32|64)Variant ...) => (LoweredAtomicCax(32|64)Variant      ...)

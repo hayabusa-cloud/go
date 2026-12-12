@@ -1150,28 +1150,21 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 		p3.From.Reg = arm64.REGTMP
 		p3.To.Type = obj.TYPE_BRANCH
 		p3.To.SetTarget(p)
-	case ssa.OpARM64LoweredAtomicAdd64Variant,
-		ssa.OpARM64LoweredAtomicAdd32Variant:
-		// LDADDAL	Rarg1, (Rarg0), Rout
-		// ADD		Rarg1, Rout
-		op := arm64.ALDADDALD
-		if v.Op == ssa.OpARM64LoweredAtomicAdd32Variant {
-			op = arm64.ALDADDALW
-		}
-		r0 := v.Args[0].Reg()
-		r1 := v.Args[1].Reg()
-		out := v.Reg0()
-		p := s.Prog(op)
+	case ssa.OpARM64AddTupleFirst64, ssa.OpARM64AtomicAddSum:
+		v.Fatalf("atomic add should have been lowered: %v", v.LongString())
+	case ssa.OpARM64LDADDALD, ssa.OpARM64LoweredAtomicAdd32Variant:
+		p := s.Prog(v.Op.Asm())
 		p.From.Type = obj.TYPE_REG
-		p.From.Reg = r1
+		p.From.Reg = v.Args[1].Reg()
 		p.To.Type = obj.TYPE_MEM
-		p.To.Reg = r0
-		p.RegTo2 = out
-		p1 := s.Prog(arm64.AADD)
-		p1.From.Type = obj.TYPE_REG
-		p1.From.Reg = r1
-		p1.To.Type = obj.TYPE_REG
-		p1.To.Reg = out
+		p.To.Reg = v.Args[0].Reg()
+		p.RegTo2 = v.Reg0()
+		if v.Op == ssa.OpARM64LoweredAtomicAdd32Variant {
+			add := s.Prog(arm64.AADD)
+			add.From = p.From
+			add.To.Type = obj.TYPE_REG
+			add.To.Reg = v.Reg0()
+		}
 	case ssa.OpARM64LoweredAtomicCas64,
 		ssa.OpARM64LoweredAtomicCas32:
 		// LDAXR	(Rarg0), Rtmp

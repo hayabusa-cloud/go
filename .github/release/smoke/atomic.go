@@ -9,6 +9,37 @@ import "code.hybscloud.com/atomix/internal/arch"
 func Add(p *uint64, v uint64) uint64 { return arch.AddUint64AcqRel(p, v) }
 
 //go:noinline
+func Ticket(p *uint64) uint64 { return arch.AddUint64AcqRel(p, 1) - 1 }
+
+//go:noinline
+func TicketN(p *uint64, n uint64) uint64 { return arch.AddUint64AcqRel(p, n) - n }
+
+// Use the sum and the ticket in different blocks.
+//
+//go:noinline
+func AddChoice(p *uint64, wantSum bool) uint64 {
+	sum := arch.AddUint64AcqRel(p, 1)
+	if wantSum {
+		return sum
+	}
+	return sum - 1
+}
+
+//go:noinline
+func Threshold(p *int64, draining *bool) bool {
+	return arch.AddInt64AcqRel(p, -1) <= 0 && !*draining
+}
+
+//go:noinline
+func AddBoth(p *uint64) (uint64, uint64) {
+	sum := arch.AddUint64AcqRel(p, 1)
+	return sum - 1, sum
+}
+
+//go:noinline
+func AddDiscard(p *uint64) { arch.AddUint64AcqRel(p, 1) }
+
+//go:noinline
 func Or(p *uint64, v uint64) uint64 { return arch.OrUint64AcqRel(p, v) }
 
 //go:noinline

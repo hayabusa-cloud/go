@@ -65,7 +65,7 @@ index 381a91e228..3314a9e5e3 100644
  		addr := v.Args[0].Reg()
  		mask := v.Args[1].Reg()
 diff --git a/src/cmd/compile/internal/arm64/ssa.go b/src/cmd/compile/internal/arm64/ssa.go
-index 74371104a3..d5f7b09a52 100644
+index 74371104a3..79191607ff 100644
 --- a/src/cmd/compile/internal/arm64/ssa.go
 +++ b/src/cmd/compile/internal/arm64/ssa.go
 @@ -554,6 +554,24 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
@@ -93,7 +93,49 @@ index 74371104a3..d5f7b09a52 100644
  	case ssa.OpARM64MOVBstore,
  		ssa.OpARM64MOVHstore,
  		ssa.OpARM64MOVWstore,
-@@ -829,23 +847,108 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
+@@ -709,28 +727,21 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
+ 		p3.From.Reg = arm64.REGTMP
+ 		p3.To.Type = obj.TYPE_BRANCH
+ 		p3.To.SetTarget(p)
+-	case ssa.OpARM64LoweredAtomicAdd64Variant,
+-		ssa.OpARM64LoweredAtomicAdd32Variant:
+-		// LDADDAL	Rarg1, (Rarg0), Rout
+-		// ADD		Rarg1, Rout
+-		op := arm64.ALDADDALD
+-		if v.Op == ssa.OpARM64LoweredAtomicAdd32Variant {
+-			op = arm64.ALDADDALW
+-		}
+-		r0 := v.Args[0].Reg()
+-		r1 := v.Args[1].Reg()
+-		out := v.Reg0()
+-		p := s.Prog(op)
++	case ssa.OpARM64AddTupleFirst64, ssa.OpARM64AtomicAddSum:
++		v.Fatalf("atomic add should have been lowered: %v", v.LongString())
++	case ssa.OpARM64LDADDALD, ssa.OpARM64LoweredAtomicAdd32Variant:
++		p := s.Prog(v.Op.Asm())
+ 		p.From.Type = obj.TYPE_REG
+-		p.From.Reg = r1
++		p.From.Reg = v.Args[1].Reg()
+ 		p.To.Type = obj.TYPE_MEM
+-		p.To.Reg = r0
+-		p.RegTo2 = out
+-		p1 := s.Prog(arm64.AADD)
+-		p1.From.Type = obj.TYPE_REG
+-		p1.From.Reg = r1
+-		p1.To.Type = obj.TYPE_REG
+-		p1.To.Reg = out
++		p.To.Reg = v.Args[0].Reg()
++		p.RegTo2 = v.Reg0()
++		if v.Op == ssa.OpARM64LoweredAtomicAdd32Variant {
++			add := s.Prog(arm64.AADD)
++			add.From = p.From
++			add.To.Type = obj.TYPE_REG
++			add.To.Reg = v.Reg0()
++		}
+ 	case ssa.OpARM64LoweredAtomicCas64,
+ 		ssa.OpARM64LoweredAtomicCas32:
+ 		// LDAXR	(Rarg0), Rtmp
+@@ -829,23 +840,108 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
  		p3.To.Type = obj.TYPE_REG
  		p3.To.Reg = out
  
@@ -205,7 +247,7 @@ index 74371104a3..d5f7b09a52 100644
  			ld = arm64.ALDAXRB
  			st = arm64.ASTLXRB
  		}
-@@ -927,6 +1030,28 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
+@@ -927,6 +1023,28 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
  		p.To.Reg = r0
  		p.RegTo2 = out
  
@@ -362,10 +404,10 @@ index b13eb5aa21..f97b548c48 100644
  		// Prefetch instructions
  		// Do prefetch arg0 address. arg0=addr, arg1=memory. Instruction variant selects locality hint
 diff --git a/src/cmd/compile/internal/ssa/_gen/ARM64.rules b/src/cmd/compile/internal/ssa/_gen/ARM64.rules
-index 4ade43f1a1..eda635d26d 100644
+index 4ade43f1a1..9b0b42a684 100644
 --- a/src/cmd/compile/internal/ssa/_gen/ARM64.rules
 +++ b/src/cmd/compile/internal/ssa/_gen/ARM64.rules
-@@ -514,20 +514,37 @@
+@@ -514,20 +514,46 @@
  (AtomicStore32      ...) => (STLRW ...)
  (AtomicStore64      ...) => (STLR  ...)
  (AtomicStorePtrNoWB ...) => (STLR  ...)
@@ -375,9 +417,20 @@ index 4ade43f1a1..eda635d26d 100644
  (AtomicExchange(8|32|64)       ...) => (LoweredAtomicExchange(8|32|64) ...)
  (AtomicAdd(32|64)            ...) => (LoweredAtomicAdd(32|64)      ...)
  (AtomicCompareAndSwap(32|64) ...) => (LoweredAtomicCas(32|64)      ...)
+-
+-(AtomicAdd(32|64)Variant            ...) => (LoweredAtomicAdd(32|64)Variant      ...)
 +(AtomicCompareAndExchange(32|64) ...) => (LoweredAtomicCax(32|64)      ...)
- 
- (AtomicAdd(32|64)Variant            ...) => (LoweredAtomicAdd(32|64)Variant      ...)
++
++// LDADDALD returns the old word. Project the memory and value here,
++// but keep the sum separate until ticket users have been folded.
++(AtomicAdd64Variant ptr val mem) => (AddTupleFirst64 val (LDADDALD ptr val mem))
++(Select0 <t> (AddTupleFirst64 val tuple)) => (AtomicAddSum val (Select0 <t> tuple))
++(Select1     (AddTupleFirst64   _ tuple)) => (Select1 tuple)
++(SUB (AtomicAddSum val old) val) => old
++(SUBconst [c] (AtomicAddSum (MOVDconst [d]) old)) => (ADDconst [d-c] old)
++(ADDconst [c] (AtomicAddSum (MOVDconst [d]) old)) => (ADDconst [d+c] old)
++
++(AtomicAdd32Variant                  ...) => (LoweredAtomicAdd32Variant             ...)
  (AtomicExchange(8|32|64)Variant       ...) => (LoweredAtomicExchange(8|32|64)Variant ...)
  (AtomicCompareAndSwap(32|64)Variant ...) => (LoweredAtomicCas(32|64)Variant      ...)
 +(AtomicCompareAndExchange(32|64)Variant ...) => (LoweredAtomicCax(32|64)Variant      ...)
@@ -403,7 +456,7 @@ index 4ade43f1a1..eda635d26d 100644
  
  // Write barrier.
  (WB ...) => (LoweredWB ...)
-@@ -535,6 +552,19 @@
+@@ -535,6 +561,19 @@
  // Publication barrier (0xe is ST option)
  (PubBarrier mem) => (DMB [0xe] mem)
  
@@ -424,10 +477,31 @@ index 4ade43f1a1..eda635d26d 100644
  (LoweredPanicBoundsRR [kind] x (MOVDconst [c]) mem) => (LoweredPanicBoundsRC [kind] x {PanicBoundsC{C:c}} mem)
  (LoweredPanicBoundsRR [kind] (MOVDconst [c]) y mem) => (LoweredPanicBoundsCR [kind] {PanicBoundsC{C:c}} y mem)
 diff --git a/src/cmd/compile/internal/ssa/_gen/ARM64Ops.go b/src/cmd/compile/internal/ssa/_gen/ARM64Ops.go
-index c84b24cad1..51de934bf1 100644
+index c84b24cad1..d3468baed7 100644
 --- a/src/cmd/compile/internal/ssa/_gen/ARM64Ops.go
 +++ b/src/cmd/compile/internal/ssa/_gen/ARM64Ops.go
-@@ -730,6 +730,20 @@ func init() {
+@@ -691,12 +691,14 @@ func init() {
+ 		{name: "LoweredAtomicAdd64", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true},
+ 		{name: "LoweredAtomicAdd32", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true},
+ 
+-		// atomic add variant.
+-		// *arg0 += arg1. arg2=mem. returns <new content of *arg0, memory>. auxint must be zero.
+-		// LDADDAL	(Rarg0), Rarg1, Rout
+-		// ADD		Rarg1, Rout
+-		{name: "LoweredAtomicAdd64Variant", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
+-		{name: "LoweredAtomicAdd32Variant", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
++		// LDADDALD returns <old value, memory>. Keep a GP result even when
++		// unused because a zero-register destination disables acquire.
++		{name: "LDADDALD", argLength: 3, reg: gpxchg, asm: "LDADDALD", typ: "(UInt64,Mem)", faultOnNilArg0: true, hasSideEffects: true},
++		{name: "AddTupleFirst64", argLength: 2}, // arg1=<x,y>. Returns <x+arg0,y>.
++		{name: "AtomicAddSum", argLength: 2},    // arg0=increment, arg1=old word. Lowered to ADD after ticket folding.
++
++		// LDADDALW followed by ADD returns <new value, memory>.
++		{name: "LoweredAtomicAdd32Variant", argLength: 3, reg: gpxchg, asm: "LDADDALW", resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
+ 
+ 		// atomic compare and swap.
+ 		// arg0 = pointer, arg1 = old value, arg2 = new value, arg3 = memory. auxint must be zero.
+@@ -730,6 +732,20 @@ func init() {
  		{name: "LoweredAtomicCas64Variant", argLength: 4, reg: gpcas, resultNotInArgs: true, clobberFlags: true, faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true},
  		{name: "LoweredAtomicCas32Variant", argLength: 4, reg: gpcas, resultNotInArgs: true, clobberFlags: true, faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true},
  
@@ -448,7 +522,7 @@ index c84b24cad1..51de934bf1 100644
  		// atomic and/or.
  		// *arg0 &= (|=) arg1. arg2=mem. returns <old content of *arg0, memory>. auxint must be zero.
  		// LDAXR	(Rarg0), Rout
-@@ -742,6 +756,9 @@ func init() {
+@@ -742,6 +758,9 @@ func init() {
  		{name: "LoweredAtomicOr64", argLength: 3, reg: gpxchg, resultNotInArgs: true, asm: "ORR", faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true, needIntTemp: true},
  		{name: "LoweredAtomicAnd32", argLength: 3, reg: gpxchg, resultNotInArgs: true, asm: "AND", faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true, needIntTemp: true},
  		{name: "LoweredAtomicOr32", argLength: 3, reg: gpxchg, resultNotInArgs: true, asm: "ORR", faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true, needIntTemp: true},
@@ -458,7 +532,7 @@ index c84b24cad1..51de934bf1 100644
  
  		// atomic and/or variant.
  		// *arg0 &= (|=) arg1. arg2=mem. returns <old content of *arg0, memory>. auxint must be zero.
-@@ -756,6 +773,21 @@ func init() {
+@@ -756,6 +775,21 @@ func init() {
  		{name: "LoweredAtomicOr64Variant", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
  		{name: "LoweredAtomicAnd32Variant", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true},
  		{name: "LoweredAtomicOr32Variant", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
@@ -480,6 +554,20 @@ index c84b24cad1..51de934bf1 100644
  
  		// LoweredWB invokes runtime.gcWriteBarrier. arg0=mem, auxint=# of buffer entries needed
  		// It saves all GP registers if necessary,
+diff --git a/src/cmd/compile/internal/ssa/_gen/ARM64latelower.rules b/src/cmd/compile/internal/ssa/_gen/ARM64latelower.rules
+index 7945a5454d..6ec1289101 100644
+--- a/src/cmd/compile/internal/ssa/_gen/ARM64latelower.rules
++++ b/src/cmd/compile/internal/ssa/_gen/ARM64latelower.rules
+@@ -5,6 +5,9 @@
+ // This file contains rules used by the laterLower pass.
+ // These are often the exact inverse of rules in ARM64.rules.
+ 
++// Reuse the increment register for the sum, including signed comparisons.
++(AtomicAddSum ...) => (ADD ...)
++
+ (ADDconst [c] x) && !isARM64addcon(c)  => (ADD x (MOVDconst [c]))
+ (SUBconst [c] x) && !isARM64addcon(c)  => (SUB x (MOVDconst [c]))
+ (ANDconst [c] x) && !isARM64bitcon(uint64(c)) => (AND x (MOVDconst [c]))
 diff --git a/src/cmd/compile/internal/ssa/_gen/genericOps.go b/src/cmd/compile/internal/ssa/_gen/genericOps.go
 index 85bde1aab2..ce06e8dcb5 100644
 --- a/src/cmd/compile/internal/ssa/_gen/genericOps.go
