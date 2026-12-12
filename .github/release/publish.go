@@ -22,14 +22,7 @@ type buildResult struct {
 	SHA256 string `json:"sha256"`
 }
 
-func publish(a *api, dir, digest string, latest bool) error {
-	var c candidate
-	if err := readJSON(filepath.Join(dir, "candidate.json"), &c); err != nil {
-		return err
-	}
-	if c.Recipe != digest {
-		return errors.New("candidate was prepared with a different release recipe")
-	}
+func publish(a *api, dir string, c candidate, latest bool) error {
 	sourceHash, err := fileDigest(filepath.Join(dir, c.Tag+".src.tar.gz"))
 	if err != nil {
 		return err
