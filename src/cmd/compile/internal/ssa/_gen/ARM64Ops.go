@@ -710,12 +710,14 @@ func init() {
 		{name: "LoweredAtomicAdd64", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true},
 		{name: "LoweredAtomicAdd32", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true, unsafePoint: true},
 
-		// atomic add variant.
-		// *arg0 += arg1. arg2=mem. returns <new content of *arg0, memory>. auxint must be zero.
-		// LDADDAL	(Rarg0), Rarg1, Rout
-		// ADD		Rarg1, Rout
-		{name: "LoweredAtomicAdd64Variant", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
-		{name: "LoweredAtomicAdd32Variant", argLength: 3, reg: gpxchg, resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
+		// LDADDALD returns <old value, memory>. Keep a GP result even when
+		// unused because a zero-register destination disables acquire.
+		{name: "LDADDALD", argLength: 3, reg: gpxchg, asm: "LDADDALD", typ: "(UInt64,Mem)", faultOnNilArg0: true, hasSideEffects: true},
+		{name: "AddTupleFirst64", argLength: 2}, // arg1=<x,y>. Returns <x+arg0,y>.
+		{name: "AtomicAddSum", argLength: 2},    // arg0=increment, arg1=old word. Lowered to ADD after ticket folding.
+
+		// LDADDALW followed by ADD returns <new value, memory>.
+		{name: "LoweredAtomicAdd32Variant", argLength: 3, reg: gpxchg, asm: "LDADDALW", resultNotInArgs: true, faultOnNilArg0: true, hasSideEffects: true},
 
 		// atomic compare and swap.
 		// arg0 = pointer, arg1 = old value, arg2 = new value, arg3 = memory. auxint must be zero.

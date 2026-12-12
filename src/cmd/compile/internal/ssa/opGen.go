@@ -4979,7 +4979,9 @@ const (
 	OpARM64LoweredAtomicExchange8Variant
 	OpARM64LoweredAtomicAdd64
 	OpARM64LoweredAtomicAdd32
-	OpARM64LoweredAtomicAdd64Variant
+	OpARM64LDADDALD
+	OpARM64AddTupleFirst64
+	OpARM64AtomicAddSum
 	OpARM64LoweredAtomicAdd32Variant
 	OpARM64LoweredAtomicCas64
 	OpARM64LoweredAtomicCas32
@@ -80053,11 +80055,11 @@ var opcodeTable = [...]opInfo{
 		},
 	},
 	{
-		name:            "LoweredAtomicAdd64Variant",
-		argLen:          3,
-		resultNotInArgs: true,
-		faultOnNilArg0:  true,
-		hasSideEffects:  true,
+		name:           "LDADDALD",
+		argLen:         3,
+		faultOnNilArg0: true,
+		hasSideEffects: true,
+		asm:            arm64.ALDADDALD,
 		reg: regInfo{
 			inputs: []inputInfo{
 				{1, regMask{v1: 939524095, v2: 0}},           // R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R17 R19 R20 R21 R22 R23 R24 R25 R26 g R30 ZERO
@@ -80069,11 +80071,22 @@ var opcodeTable = [...]opInfo{
 		},
 	},
 	{
+		name:   "AddTupleFirst64",
+		argLen: 2,
+		reg:    regInfo{},
+	},
+	{
+		name:   "AtomicAddSum",
+		argLen: 2,
+		reg:    regInfo{},
+	},
+	{
 		name:            "LoweredAtomicAdd32Variant",
 		argLen:          3,
 		resultNotInArgs: true,
 		faultOnNilArg0:  true,
 		hasSideEffects:  true,
+		asm:             arm64.ALDADDALW,
 		reg: regInfo{
 			inputs: []inputInfo{
 				{1, regMask{v1: 939524095, v2: 0}},           // R0 R1 R2 R3 R4 R5 R6 R7 R8 R9 R10 R11 R12 R13 R14 R15 R16 R17 R19 R20 R21 R22 R23 R24 R25 R26 g R30 ZERO

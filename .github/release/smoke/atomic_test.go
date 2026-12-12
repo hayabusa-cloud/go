@@ -20,6 +20,46 @@ func TestCompareExchange(t *testing.T) {
 	}
 }
 
+func TestAddResults(t *testing.T) {
+	for _, old := range []uint64{41, 1 << 63, ^uint64(0)} {
+		v := old
+		if ticket := atomix.Ticket(&v); ticket != old || v != old+1 {
+			t.Fatalf("Ticket(%#x) = %#x, stored %#x", old, ticket, v)
+		}
+		v = old
+		if ticket := atomix.TicketN(&v, 7); ticket != old || v != old+7 {
+			t.Fatalf("TicketN(%#x, 7) = %#x, stored %#x", old, ticket, v)
+		}
+		v = old
+		if ticket := atomix.AddChoice(&v, false); ticket != old || v != old+1 {
+			t.Fatalf("AddChoice(%#x, false) = %#x, stored %#x", old, ticket, v)
+		}
+		v = old
+		if sum := atomix.AddChoice(&v, true); sum != old+1 || v != sum {
+			t.Fatalf("AddChoice(%#x, true) = %#x, stored %#x", old, sum, v)
+		}
+		v = old
+		if ticket, sum := atomix.AddBoth(&v); ticket != old || sum != old+1 || v != sum {
+			t.Fatalf("AddBoth(%#x) = (%#x, %#x), stored %#x", old, ticket, sum, v)
+		}
+		v = old
+		atomix.AddDiscard(&v)
+		if v != old+1 {
+			t.Fatalf("AddDiscard(%#x) stored %#x", old, v)
+		}
+	}
+}
+
+func TestThreshold(t *testing.T) {
+	for _, old := range []int64{-1 << 63, 0, 1, 2} {
+		v := old
+		var draining bool
+		if stop := atomix.Threshold(&v, &draining); stop != (old-1 <= 0) || v != old-1 {
+			t.Fatalf("Threshold(%d) = %t, stored %d", old, stop, v)
+		}
+	}
+}
+
 func TestRMW64(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string

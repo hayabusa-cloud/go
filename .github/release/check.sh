@@ -13,7 +13,7 @@ if [[ "$target_os/$target_arch" == "$("$go_cmd" env GOHOSTOS)/$("$go_cmd" env GO
   "$go_cmd" -C "$recipe_root/smoke" test -timeout 120s ./...
 fi
 if ! GOOS="$target_os" GOARCH="$target_arch" CGO_ENABLED=0 \
-  "$go_cmd" -C "$recipe_root/smoke" test -c -timeout 120s -gcflags=code.hybscloud.com/atomix=-S \
+  "$go_cmd" -C "$recipe_root/smoke" test -c -timeout 120s -gcflags='code.hybscloud.com/atomix=-S -d=ssa/check/on' \
   -o "$check_dir/smoke.test" . 2> "$check_dir/codegen.txt"; then
   cat "$check_dir/codegen.txt" >&2
   exit 1
@@ -28,6 +28,12 @@ if grep -E '[[:space:]]CALL[[:space:]]' "$check_dir/intrinsics.txt"; then
   exit 1
 fi
 
+wrapper() {
+  awk -v name="code.hybscloud.com/atomix.$1" \
+    '$1 == name && $2 == "STEXT" {show=1; next} show && /^[^[:space:]]/ {exit} show' \
+    "$check_dir/intrinsics.txt"
+}
+
 # Variable operands exercise native RMW lowering. Go's disassembler does
 # not decode every ARM64 LSE instruction, so use the compiler assembly listing.
 for check in \
@@ -36,9 +42,7 @@ for check in \
   Xor:CMPXCHGQ:LDEORALD Xor32:CMPXCHGL:LDEORALW \
   And:CMPXCHGQ:LDCLRALD And32:CMPXCHGL:LDCLRALW; do
   IFS=: read -r name amd64_instruction arm64_instruction <<< "$check"
-  awk -v name="code.hybscloud.com/atomix.$name" \
-    '$1 == name && $2 == "STEXT" {show=1; next} show && /^[^[:space:]]/ {exit} show' \
-    "$check_dir/intrinsics.txt" > "$check_dir/operation.txt"
+  wrapper "$name" > "$check_dir/operation.txt"
   case "$target_arch" in
     amd64) expected=(LOCK "$amd64_instruction") ;;
     arm64) expected=("$arm64_instruction") ;;
@@ -53,6 +57,28 @@ for check in \
   done
 done
 
+# LDADDAL needs a real destination for acquire ordering. Keep the old word
+# for tickets and use a single conditional branch for the signed threshold.
+if [[ "$target_arch" == arm64 ]]; then
+  for name in Ticket TicketN AddDiscard AddBoth Threshold; do
+    wrapper "$name" > "$check_dir/operation.txt"
+    if ! awk -F '\t' -v name="$name" '
+      $3 == "LDADDALD" { updates++; if ($4 !~ /, R([0-9]|[12][0-9]|30)$/) bad=1 }
+      $3 == "ADD" { sums++; if ($4 ~ /^\$/) bad=1 }
+      $3 == "SUB" || $3 == "DMB" { bad=1 }
+      $3 ~ /^(B(EQ|NE|MI|PL|LT|LE|GT|GE)|CBN?Z|TBN?Z)$/ { branches++ }
+      END {
+        wantSum = name == "AddBoth" || name == "Threshold"
+        exit (bad || updates != 1 || sums != wantSum || branches != (name == "Threshold"))
+      }
+    ' "$check_dir/operation.txt"; then
+      echo "$name: unexpected LDADDALD result handling on $target_os/$target_arch" >&2
+      cat "$check_dir/operation.txt" >&2
+      exit 1
+    fi
+  done
+fi
+
 # Preserve identity constant folding as a single load and return. This also
 # rejects missing wrappers, calls, RMW sequences, and added fences.
 for check in \
@@ -61,9 +87,7 @@ for check in \
   XorZero:MOVQ:LDAR XorZero32:MOVL:LDARW \
   AndAllOnes:MOVQ:LDAR AndAllOnes32:MOVL:LDARW; do
   IFS=: read -r name amd64_instruction arm64_instruction <<< "$check"
-  awk -v name="code.hybscloud.com/atomix.$name" \
-    '$1 == name && $2 == "STEXT" {show=1; next} show && /^[^[:space:]]/ {exit} show' \
-    "$check_dir/intrinsics.txt" > "$check_dir/operation.txt"
+  wrapper "$name" > "$check_dir/operation.txt"
   case "$target_arch" in
     amd64) expected=$amd64_instruction ;;
     arm64) expected=$arm64_instruction ;;
